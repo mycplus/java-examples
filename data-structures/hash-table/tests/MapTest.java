@@ -219,31 +219,46 @@ public final class MapTest {
         check(map.get(19).intValue() == 19 && map.get(3).intValue() == 3,
                 "OpenMap tombstones: all keys are found after the tombstones are gone");
 
-        OpenMap<Integer, Integer> full = new OpenMap<>();
+        // Tombstones count toward the threshold: 3 live entries plus 3 tombstones
+        // in 8 slots, so the next new key (7 > 6) rebuilds at the same size.
+        OpenMap<Integer, Integer> crowded = new OpenMap<>();
         for (int key = 0; key < 6; key++) {
-            full.put(key, key);
+            crowded.put(key, key);
         }
         for (int key = 0; key < 3; key++) {
-            check(full.remove(key), "OpenMap full: remove " + key);
+            check(crowded.remove(key), "OpenMap crowded: remove " + key);
         }
-        full.put(6, 6);   // slot 6 is empty, so the probe never reaches a tombstone
-        full.put(7, 7);   // slot 7 is empty, and the table has no empty slot left
-        check(full.capacity() == 8 && full.size() == 5, "OpenMap full: five live entries in eight slots");
-        check(full.tombstones() == 3, "OpenMap full: three tombstones fill the remaining slots");
-        check(full.get(6).intValue() == 6 && full.get(7).intValue() == 7,
-                "OpenMap full: the last two inserts land on empty slots");
-        check(full.get(0) == null && full.get(1) == null, "OpenMap full: removed keys are missing");
-        full.put(8, 8);   // no empty slot exists, so the insert must reuse a tombstone
-        check(full.capacity() == 8, "OpenMap full: the insert reuses a tombstone instead of growing");
-        check(full.size() == 6 && full.tombstones() == 2, "OpenMap full: size and tombstones after reuse");
-        check(full.get(8).intValue() == 8, "OpenMap full: get the key stored in a reused tombstone");
-        full.put(9, 9);   // size 6, so this insert doubles the table and drops the tombstones
-        check(full.capacity() == 16, "OpenMap full: the next insert doubles the capacity, got " + full.capacity());
-        check(full.size() == 7 && full.tombstones() == 0, "OpenMap full: rehashing drops every tombstone");
+        check(crowded.size() == 3 && crowded.tombstones() == 3, "OpenMap crowded: three live, three tombstones");
+        crowded.put(6, 6);
+        check(crowded.capacity() == 8, "OpenMap crowded: rebuilt in place, not doubled, got " + crowded.capacity());
+        check(crowded.size() == 4 && crowded.tombstones() == 0, "OpenMap crowded: the rebuild dropped the tombstones");
+        for (int key = 7; key < 9; key++) {
+            crowded.put(key, key);
+        }
+        check(crowded.size() == 6 && crowded.capacity() == 8, "OpenMap crowded: six live entries at capacity 8");
+        crowded.put(9, 9);   // live + 1 = 7 > 6, so this insert doubles the table
+        check(crowded.capacity() == 16, "OpenMap crowded: the seventh live entry doubles the capacity");
         for (int key = 3; key < 10; key++) {
-            Integer value = full.get(key);
-            check(value != null && value == key, "OpenMap full: get after the rehash, key " + key);
+            Integer value = crowded.get(key);
+            check(value != null && value == key, "OpenMap crowded: get after the rehash, key " + key);
         }
+        check(crowded.get(0) == null && crowded.get(2) == null, "OpenMap crowded: removed keys are missing");
+
+        // Removing one key and inserting a different one, 10,000 times at a fixed
+        // live count, keeps live entries plus tombstones at or under 3/4.
+        OpenMap<Integer, Integer> churn = new OpenMap<>();
+        for (int key = 0; key < 5; key++) {
+            churn.put(key, key);
+        }
+        boolean bounded = true;
+        for (int key = 5; key < 10005; key++) {
+            churn.remove(key - 5);
+            churn.put(key, key);
+            bounded &= (churn.size() + churn.tombstones()) * 4 <= churn.capacity() * 3;
+        }
+        check(bounded, "OpenMap churn: live entries plus tombstones stay at or under 3/4");
+        check(churn.capacity() == 8 && churn.size() == 5, "OpenMap churn: capacity 8 and five live entries");
+        check(churn.get(0) == null && churn.get(10004) == 10004, "OpenMap churn: old key missing, newest key found");
     }
 
     /** Keys with one hash code stay distinct, updates replace, and unlinking keeps the chain. */
@@ -329,7 +344,7 @@ public final class MapTest {
         check(map.tombstones() == 0, "churn: the fill leaves no tombstones");
         check(resizes == 5, "churn: five doublings while filling to 97 entries, got " + resizes);
 
-        boolean saturated = false;
+        boolean rebuilt = false;
         for (int cycle = 0; cycle < 100_000; cycle++) {
             int removedKey = cycle < 97 ? cycle : 1000 + (cycle - 97);
             int insertedKey = 1000 + cycle;
@@ -346,14 +361,13 @@ public final class MapTest {
             check(map.capacity() == 256, "churn: capacity stays 256 at cycle " + cycle);
             check(map.capacity() * 3 / 4 >= map.size(), "churn: load factor invariant at cycle " + cycle);
             int tombstones = map.tombstones();
-            check(tombstones <= map.capacity() - map.size(), "churn: tombstones fit the free slots at cycle " + cycle);
-            if (!saturated && tombstones == map.capacity() - map.size()) {
-                saturated = true;
+            check((map.size() + tombstones) * 4 <= map.capacity() * 3,
+                    "churn: live entries plus tombstones stay at or under 3/4 at cycle " + cycle);
+            if (cycle > 0 && tombstones == 0) {
+                rebuilt = true;   // a same-size rebuild dropped the tombstones
             }
         }
-        check(saturated, "churn: every free slot filled with a tombstone");
-        check(map.tombstones() == map.capacity() - map.size(),
-                "churn: a saturated table keeps reusing tombstones instead of growing");
+        check(rebuilt, "churn: tombstones trigger a same-size rebuild instead of filling the free slots");
         for (Map.Entry<Integer, Integer> entry : model.entrySet()) {
             Integer value = map.get(entry.getKey());
             check(value != null && value.intValue() == entry.getValue().intValue(),

@@ -7,9 +7,10 @@ import java.util.Objects;
  *
  * <p>The slot array starts at 8 and doubles before an insert that would push
  * live entries above three quarters of the capacity; updating an existing key
- * never grows it. A probe wraps modulo the capacity and is bounded by the
- * number of slots, so a missing key on a table full of tombstones still ends.
- * Rehashing keeps the live entries and drops every tombstone.
+ * never grows it. Tombstones count toward the same threshold: when live entries
+ * plus tombstones would pass it, the table is rebuilt at the same size, so an
+ * empty slot always ends a probe. Rehashing keeps the live entries and drops
+ * every tombstone.
  *
  * <p>Keys are hashed with {@code hashCode} and compared with {@code equals}.
  * Null keys and null values are rejected because {@link #get(Object)} returns
@@ -39,8 +40,13 @@ public final class OpenMap<K, V> {
             values[existing] = value;   // an update never grows the table
             return;
         }
-        if (size + 1 > states.length * 3 / 4) {
-            grow();
+        // Tombstones count toward the threshold too: double when the live
+        // entries need it, otherwise rebuild at the same size to drop them.
+        int limit = states.length * 3 / 4;
+        if (size + 1 > limit) {
+            rehash(states.length * 2);
+        } else if (size + tombstones + 1 > limit) {
+            rehash(states.length);
         }
         insert(key, value);
     }
@@ -130,14 +136,14 @@ public final class OpenMap<K, V> {
         size++;
     }
 
-    /** Doubles the slot array, reinserts the live entries and drops all tombstones. */
-    private void grow() {
+    /** Rebuilds at newCapacity, reinserting the live entries and dropping all tombstones. */
+    private void rehash(int newCapacity) {
         K[] oldKeys = keys;
         V[] oldValues = values;
         State[] oldStates = states;
-        keys = newArray(oldKeys.length * 2);
-        values = newArray(oldValues.length * 2);
-        states = emptyStates(oldStates.length * 2);
+        keys = newArray(newCapacity);
+        values = newArray(newCapacity);
+        states = emptyStates(newCapacity);
         size = 0;
         tombstones = 0;
         for (int slot = 0; slot < oldStates.length; slot++) {
