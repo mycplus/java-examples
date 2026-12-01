@@ -19,7 +19,7 @@ public final class ArrayQueue<E> {
         if (count == items.length) {
             grow();
         }
-        items[(head + count) % items.length] = value;
+        items[physical(count)] = value;
         count++;
     }
 
@@ -48,6 +48,15 @@ public final class ArrayQueue<E> {
         return count;
     }
 
+    /**
+     * Maps a logical offset (0 is the front) to an array index without
+     * computing head + offset, which could overflow an int near MAX_CAPACITY.
+     */
+    private int physical(int offset) {
+        int untilEnd = items.length - head;
+        return offset < untilEnd ? head + offset : offset - untilEnd;
+    }
+
     /** Doubles the array and copies the two wrapped runs into one run from index 0. */
     private void grow() {
         if (items.length == MAX_CAPACITY) {
@@ -56,7 +65,7 @@ public final class ArrayQueue<E> {
         int newLength = (int) Math.min(2L * items.length, MAX_CAPACITY);
         Object[] bigger = new Object[newLength];
         for (int i = 0; i < count; i++) {
-            bigger[i] = items[(head + i) % items.length];
+            bigger[i] = items[physical(i)];
         }
         items = bigger;
         head = 0;

@@ -23,7 +23,7 @@ public final class RingQueue<E> {
         if (count == items.length) {
             return false;
         }
-        items[(head + count) % items.length] = value;
+        items[physical(count)] = value;
         count++;
         return true;
     }
@@ -35,6 +35,12 @@ public final class RingQueue<E> {
         head = (head + 1) % items.length;
         count--;
         return value;
+    }
+
+    /** Logical offset to array index, without the int overflow of head + offset. */
+    private int physical(int offset) {
+        int untilEnd = items.length - head;
+        return offset < untilEnd ? head + offset : offset - untilEnd;
     }
 
     @SuppressWarnings("unchecked")   // only E values are ever stored
